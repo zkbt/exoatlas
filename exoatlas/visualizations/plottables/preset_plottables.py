@@ -216,7 +216,7 @@ class StellarBrightness(Plottable):
 
     def _update_label(self):
         self.label = (
-            rf'Stellar Brightness at Earth at $\lambda={self.kw["wavelength"].to("micron").value:.1f}\mu$m'
+            rf'Stellar Brightness ($\lambda={self.kw["wavelength"].to("micron").value:.1f}\mu$m)'
             + f'\n({self.unit.to_string("latex_inline")})'
         )
 
@@ -228,7 +228,7 @@ class StellarBrightnessTelescope(Plottable):
 
     def _update_label(self):
         self.label = (
-            rf"Stellar Brightness at Earth at $\lambda={w}\mu$m"
+            rf"Stellar Brightness ($\lambda={w}\mu$m)"
             + f"\n({self.unit_string})"
         )
 
@@ -304,7 +304,7 @@ class StellarBrightnessTelescope(Plottable):
         # define the label, based on the wavelength and telescope
         w = self.wavelength.to(u.micron).value
         self.label = (
-            rf"Stellar Brightness at Earth at $\lambda={w}\mu$m"
+            rf"Stellar Brightness at ($\lambda={w}\mu$m)"
             + f"\n({self.unit_string})"
         )
 
@@ -395,7 +395,7 @@ class Emission(Depth):
         w = self.kw["wavelength"].to_value("micron")
         self.label = (
             f"Thermal Eclipse Depth\n($A_B$={albedo_bond:.0%}, f={f:.2f}, "
-            + rf"$\lambda={{w}}\mu m$)"
+            + rf"$\lambda={w}\mu m$)"
         )
 
 
@@ -411,7 +411,7 @@ class ReflectionToEmissionRatio(Depth):
         self.label = (
             f"Reflected/Thermal\n"
             + f"($A_g$={albedo_geometric:.0%}, $A_B$={albedo_bond:.0%},\n"
-            + rf"f={{f:.2f}}, $\lambda={{w}}\mu m$)"
+            + rf"f={{f:.2f}}, $\lambda={w}\mu m$)"
         )
 
 
@@ -425,7 +425,7 @@ class EmissionSNR(DepthSNR):
         f = self.kw["f"]
         w = self.wavelength.to(u.micron).value
         R = self.R
-        self.label = f"S/N for Thermal Eclipse Depth\n( f={f:.2f}, $A_B$={albedo_bond:.0%})\n{self.telescope_unit}"
+        self.label = f"S/N for Thermal Eclipse Depth\n(f={f:.2f}, $A_B$={albedo_bond:.0%})\n{self.telescope_unit}"
 
 
 class RightAscension(Plottable):
