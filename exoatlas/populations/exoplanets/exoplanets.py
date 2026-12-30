@@ -579,6 +579,9 @@ class ExoplanetsPS(ExoplanetsPSCP):
         ExoplanetsPSCP.__init__(self, *args, **kwargs)
         self._add_references_as_indices()
 
+    def _post_load(self):
+        self._add_references_as_indices()
+
     def _ingest_references(self, r, k):
         """
         Try to get the reference for a particular measurement.
@@ -653,6 +656,21 @@ class Exoplanets(ExoplanetsPSCP):
 
         # load standard table(s) or ingest from raw data
         PredefinedPopulation.__init__(self, remake=remake, **(default_plotkw | plotkw))
+
+    def save(self, filename=None, overwrite=True, format=None):
+        """Save this `Exoplanets` population, warning if ECSV omits `.individual_references`."""
+        from ..population_core import _resolve_population_io_format
+
+        if (
+            hasattr(self, "individual_references")
+            and _resolve_population_io_format(filename, format=format) == "ecsv"
+        ):
+            warnings.warn(
+                "`.individual_references` is not stored in ECSV files. "
+                "Save with a `.pkl` filename (or `format='pickle'`) to preserve it, "
+                "or call `.load_individual_references()` after reloading."
+            )
+        return super().save(filename=filename, overwrite=overwrite, format=format)
 
     def __getitem__(self, key):
         """

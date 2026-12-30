@@ -1,4 +1,7 @@
 # general class for exoplanet populations
+import importlib
+import pickle
+
 from ..imports import *
 from .pineda_skew import make_skew_samples_from_lowerupper, gaussian_central_1sigma
 
@@ -72,7 +75,141 @@ def _clean_column(raw_column):
     return cleaned_column
 
 
-class Population:
+def _normalize_meta_value(value):
+    """
+    Convert NumPy scalar types inside metadata containers into plain Python
+    scalars so Astropy's ECSV YAML serializer handles them cleanly.
+    """
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, dict):
+        return {k: _normalize_meta_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalize_meta_value(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_normalize_meta_value(v) for v in value)
+    return value
+
+
+def _resolve_population_io_format(filename=None, format=None):
+    """
+    Resolve a population save/load format ('ecsv' or 'pickle') from an explicit
+    format string or filename extension.
+    """
+    if format is not None:
+        normalized = str(format).strip().lower()
+        if normalized in ("ecsv", "ascii.ecsv"):
+            return "ecsv"
+        if normalized in ("pickle", "pkl"):
+            return "pickle"
+        raise ValueError(
+            f"Unsupported population file format {format!r}. "
+            "Expected 'ecsv' or 'pickle'."
+        )
+
+    if filename is not None:
+        _, ext = os.path.splitext(os.fspath(filename))
+        if ext.lower() in (".pkl", ".pickle"):
+            return "pickle"
+
+    return "ecsv"
+
+
+def _iter_population_subclasses(base_cls):
+    """Yield `base_cls` and all of its currently loaded subclasses."""
+    seen = set()
+    stack = [base_cls]
+    while stack:
+        current = stack.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        yield current
+        stack.extend(current.__subclasses__())
+
+
+def _resolve_population_class(class_meta):
+    """
+    Safely resolve a saved `Population` subclass from ECSV metadata.
+
+    Only classes that are `Population` (or subclasses of `Population`) are
+    accepted. Module imports are strictly restricted to the `exoatlas.*`
+    package namespace so reading an `.ecsv` file can never import arbitrary
+    external code.
+    """
+    if class_meta is None:
+        return None
+
+    if isinstance(class_meta, str):
+        module_name = None
+        qualname = class_meta
+    elif isinstance(class_meta, dict):
+        module_name = class_meta.get("module")
+        qualname = class_meta.get("qualname") or class_meta.get("name")
+    else:
+        warnings.warn(
+            f"Ignoring unrecognized population_class metadata {class_meta!r}; "
+            "loading as base Population."
+        )
+        return None
+
+    if not isinstance(qualname, str) or not qualname:
+        return None
+
+    def _find_loaded():
+        if module_name is not None:
+            for sub in _iter_population_subclasses(Population):
+                if sub.__module__ == module_name and sub.__qualname__ == qualname:
+                    return sub
+            return None
+
+        matches = [
+            sub
+            for sub in _iter_population_subclasses(Population)
+            if sub.__qualname__ == qualname or sub.__name__ == qualname
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        return None
+
+    found = _find_loaded()
+    if found is not None:
+        return found
+
+    if isinstance(module_name, str) and module_name.startswith("exoatlas."):
+        try:
+            importlib.import_module(module_name)
+        except ImportError:
+            pass
+        found = _find_loaded()
+        if found is not None:
+            return found
+
+    warnings.warn(
+        f"Could not resolve saved population class {class_meta!r}; "
+        "loading with fallback class."
+    )
+    return None
+
+
+class _PopulationMeta(type):
+    """
+    Metaclass enabling `Population(filename)` to return the saved `Population`
+    subclass (e.g., `Exoplanets`, `SolarSystem`, etc.) directly.
+    """
+
+    def __call__(cls, *args, **kwargs):
+        if cls is Population:
+            if args and isinstance(args[0], (str, os.PathLike)):
+                return cls.load(*args, **kwargs)
+            if not args and isinstance(kwargs.get("standard"), (str, os.PathLike)):
+                load_kwargs = dict(kwargs)
+                filename = load_kwargs.pop("standard")
+                return cls.load(filename, **load_kwargs)
+        return super().__call__(*args, **kwargs)
+
+
+class Population(metaclass=_PopulationMeta):
     """
     Populations of astronomical objects might contain
         Exoplanets (planets with host stars),
@@ -83,6 +220,9 @@ class Population:
 
     # columns that are required for all populations
     _required_columns = ["name", "hostname"]
+
+    # optional scalar/Quantity instance attributes persisted in ECSV metadata
+    _ecsv_metadata_attrs = ()
 
     # general methods (all others will be interpreted as quantities)
     _population_methods = [
@@ -104,6 +244,7 @@ class Population:
         "get_values_from_table",
         "help",
         "label",
+        "load",
         "standard",
         "load_individual_references",
         "plot_measurements_from_individual_references",
@@ -151,11 +292,16 @@ class Population:
 
             # keywords to use for plotting
             self._plotkw = plotkw
-        elif isinstance(standard, str):
-            filename = standard
+        elif isinstance(standard, (str, os.PathLike)):
+            filename = os.fspath(standard)
             self.table = QTable(ascii.read(filename))
-            self.label = self.table.meta["label"]
-            self._plotkw = self.table.meta["plotkw"]
+            saved_label = self.table.meta.pop("label", None)
+            saved_plotkw = dict(self.table.meta.pop("plotkw", None) or {})
+            self.table.meta.pop("population_class", None)
+            self.table.meta.pop("population_attributes", None)
+            self.label = saved_label if label is None else label
+            saved_plotkw.update(plotkw)
+            self._plotkw = saved_plotkw
         elif standard is None:
             standard = Table(dict(name=[], hostname=[]))
 
@@ -209,6 +355,8 @@ class Population:
         # create the method to extract a particular column
         def f(distribution=False, **kw):
             return self.get_values_from_table(name, distribution=distribution)
+
+        f._is_column_method = True
 
         # build a basic docstring for that method.
         try:
@@ -511,48 +659,198 @@ class Population:
         """
         return os.path.join(directories["data"], f"standardized-{self._fileprefix}.txt")
 
-    def save(self, filename=None, overwrite=True):
+    def _post_load(self):
+        """Hook called after restoring a saved or unpickled `Population`."""
+
+    def __getstate__(self):
+        """
+        Prepare instance state for pickling by excluding dynamically generated
+        column accessor closures (which are recreated in `__setstate__`).
+        """
+        return {
+            key: value
+            for key, value in self.__dict__.items()
+            if not getattr(value, "_is_column_method", False)
+        }
+
+    def __setstate__(self, state):
+        """Restore a pickled `Population` and rebuild table indices and column methods."""
+        self.__dict__.update(state)
+        self._make_sure_index_exists("tidyname")
+        self._make_sure_index_exists("tidyhostname")
+        self._populate_column_summaries()
+        self._populate_column_methods()
+        self._post_load()
+
+    def save(self, filename=None, overwrite=True, format=None):
         """
         Save this `Population` out to a file.
 
-        This saves the standardized data table from this `Population`
-        out to a file, along with metadata needed to be loaded
-        back into as a drop-in replacement for a live population.
+        Supports both human-readable Astropy ECSV tables (`.ecsv`, `.txt`,
+        storing the `Population` subclass in metadata so reloading recreates
+        the original class) and full Python pickle files (`.pkl`, `.pickle`,
+        preserving the entire object state including attached attributes such
+        as `.individual_references`).
 
         Parameters
         ----------
-        filename : str
+        filename : str or os.PathLike, optional
             The filepath to which the population should be saved.
         overwrite : bool
             Whether to automatically overwrite existing populations.
+        format : {'ecsv', 'pickle'}, optional
+            File format to write. If None, inferred from the filename extension
+            (`.pkl`/`.pickle` -> `'pickle'`; all others -> `'ecsv'`).
 
         Examples
         --------
         >>> from exoatlas import *
         >>> one = Exoplanets()['GJ1132b']
-        >>> one.save('pop.txt')
-        >>> the_same_one = Population('pop.txt')
+        >>> one.save('pop.ecsv')
+        >>> the_same_one = Population('pop.ecsv')
+        >>> one.save('pop.pkl')
+        >>> also_the_same = Population.load('pop.pkl')
         """
+        resolved_format = _resolve_population_io_format(filename, format=format)
 
         # be a little fussy about overwriting automatic filenames
-        if filename == None:
-            filename = f"exoatlas-population-{self._fileprefix}.ecsv"
+        if filename is None:
+            ext = "pkl" if resolved_format == "pickle" else "ecsv"
+            filename = f"exoatlas-population-{self._fileprefix}.{ext}"
             overwrite = False
             if os.path.exists(filename):
                 warnings.warn(
                     f"{filename} will not be overwritten unless you explicitly provide a filename."
                 )
+        else:
+            filename = os.fspath(filename)
 
-                # save the table as an ascii table for humans to read
-        to_save = copy.deepcopy(self.table)
-        to_save.meta["label"] = self.label
-        to_save.meta["plotkw"] = self._plotkw
+        if resolved_format == "pickle":
+            if not overwrite and os.path.exists(filename):
+                raise FileExistsError(f"File exists: {filename}")
+            with open(filename, "wb") as handle:
+                pickle.dump(self, handle)
+        else:
+            # save the table as an ascii table for humans to read
+            to_save = copy.deepcopy(self.table)
+            to_save.meta["label"] = self.label
+            to_save.meta["plotkw"] = _normalize_meta_value(self._plotkw)
+            to_save.meta["population_class"] = {
+                "module": type(self).__module__,
+                "qualname": type(self).__qualname__,
+            }
+            saved_attrs = {
+                attr: _normalize_meta_value(getattr(self, attr))
+                for attr in self._ecsv_metadata_attrs
+                if hasattr(self, attr)
+            }
+            if saved_attrs:
+                to_save.meta["population_attributes"] = saved_attrs
 
-        to_save.write(filename, format="ascii.ecsv", overwrite=overwrite)
+            to_save.write(filename, format="ascii.ecsv", overwrite=overwrite)
+
         print(f"""
         Saved {self} to {filename}.
         It can be reloaded with `x = Population('{filename}')`
         """)
+
+    @classmethod
+    def load(cls, filename, label=None, format=None, **plotkw):
+        """
+        Load a saved `Population` (or subclass) from an `.ecsv` or `.pkl` file.
+
+        Parameters
+        ----------
+        filename : str or os.PathLike
+            Path to the saved population file.
+        label : str, optional
+            Optional label overriding the saved label.
+        format : {'ecsv', 'pickle'}, optional
+            File format to read. If None, inferred from the filename extension.
+        **plotkw : dict
+            Optional plotting keyword overrides merged onto saved plotting keywords.
+
+        Returns
+        -------
+        population : Population
+            The reloaded population, restored as its original subclass when available.
+        """
+        filepath = os.fspath(filename)
+        resolved_format = _resolve_population_io_format(filepath, format=format)
+
+        if resolved_format == "pickle":
+            with open(filepath, "rb") as handle:
+                loaded = pickle.load(handle)
+            if not isinstance(loaded, cls):
+                raise TypeError(
+                    f"Loaded object of type {type(loaded).__name__} "
+                    f"is not an instance of {cls.__name__}."
+                )
+            if label is not None:
+                loaded.label = label
+            if plotkw:
+                loaded._plotkw.update(plotkw)
+            return loaded
+
+        table = QTable(ascii.read(filepath))
+        saved_label = table.meta.pop("label", None)
+        raw_plotkw = table.meta.pop("plotkw", None)
+        if raw_plotkw is None:
+            saved_plotkw = {}
+        elif isinstance(raw_plotkw, dict) and all(
+            isinstance(k, str) for k in raw_plotkw
+        ):
+            saved_plotkw = dict(raw_plotkw)
+        else:
+            warnings.warn(
+                "Ignoring malformed 'plotkw' metadata in saved population.",
+                UserWarning,
+                stacklevel=2,
+            )
+            saved_plotkw = {}
+        class_meta = table.meta.pop("population_class", None)
+        raw_attrs = table.meta.pop("population_attributes", None)
+        if raw_attrs is None:
+            saved_attrs = {}
+        elif isinstance(raw_attrs, dict):
+            saved_attrs = raw_attrs
+        else:
+            warnings.warn(
+                "Ignoring malformed 'population_attributes' metadata in saved population.",
+                UserWarning,
+                stacklevel=2,
+            )
+            saved_attrs = {}
+
+        resolved_cls = _resolve_population_class(class_meta)
+        if resolved_cls is None:
+            target_cls = cls
+        elif issubclass(resolved_cls, cls):
+            target_cls = resolved_cls
+        else:
+            raise TypeError(
+                f"Saved population class {resolved_cls.__name__} "
+                f"is not a subclass of {cls.__name__}."
+            )
+
+        loaded_label = saved_label if label is None else label
+        saved_plotkw.update(plotkw)
+
+        obj = target_cls.__new__(target_cls)
+        Population.__init__(obj, standard=table, label=loaded_label, **saved_plotkw)
+        allowed_attrs = set(getattr(target_cls, "_ecsv_metadata_attrs", ()))
+        for attr_name, attr_value in saved_attrs.items():
+            if attr_name not in allowed_attrs:
+                warnings.warn(
+                    f"Ignoring unexpected population attribute {attr_name!r} "
+                    f"while loading {target_cls.__name__}.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                continue
+            setattr(obj, attr_name, attr_value)
+        obj._post_load()
+        return obj
 
     def sort(self, x, reverse=False):
         """
@@ -1067,6 +1365,9 @@ class Population:
         value : any
             The attribute we're trying to get.
         """
+
+        if key.startswith("__") and key.endswith("__"):
+            raise AttributeError(key)
 
         # do a quick check that something essential isn't missing
         if key in ["label", "_plotkw"]:
@@ -1820,3 +2121,12 @@ class Population:
     from ..calculations.shoreline import probability_of_atmosphere
 
     from .tess import attach_tess_sectors, split_into_tess_sectors
+
+
+def load_population(filename, label=None, format=None, **plotkw):
+    """
+    Load a saved `Population` (or subclass) from an `.ecsv` or `.pkl` file.
+
+    Convenience wrapper around `Population.load`.
+    """
+    return Population.load(filename, label=label, format=format, **plotkw)
