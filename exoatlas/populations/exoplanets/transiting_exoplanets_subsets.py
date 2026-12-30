@@ -155,6 +155,8 @@ def mass_is_good(pop):
 
 
 class GoodMass(TransitingExoplanetsSubset):
+    _ecsv_metadata_attrs = ("maximum_uncertainty",)
+
     def __init__(self, sigma=sigma, **kw):
         self.maximum_uncertainty = 1 / sigma
         kw = dict(label="Good Mass") | kw
@@ -165,6 +167,8 @@ class GoodMass(TransitingExoplanetsSubset):
 
 
 class BadMass(TransitingExoplanetsSubset):
+    _ecsv_metadata_attrs = ("maximum_uncertainty",)
+
     def __init__(self, sigma=sigma, **kw):
         self.maximum_uncertainty = 1 / sigma
         kw = dict(label="Bad Mass", color="lightblue") | kw

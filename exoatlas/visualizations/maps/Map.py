@@ -555,7 +555,7 @@ class Map:
         if adjust:
             try:
                 from adjustText import adjust_text
-            except ModuleNotFoundError, ImportError:
+            except (ModuleNotFoundError, ImportError):
                 warnings.warn(
                     "adjust_text not found. Please install it via `pip install adjusttext`"
                 )
@@ -642,7 +642,7 @@ class Map:
         if adjust:
             try:
                 from adjustText import adjust_text
-            except ModuleNotFoundError, ImportError:
+            except (ModuleNotFoundError, ImportError):
                 warnings.warn(
                     "adjust_text not found. Please install it via `pip install adjusttext`"
                 )
@@ -705,7 +705,7 @@ class Map:
 
         try:
             from adjustText import adjust_text
-        except ModuleNotFoundError, ImportError:
+        except (ModuleNotFoundError, ImportError):
             warnings.warn(
                 "adjust_text not found. Please install it via `pip install adjusttext`"
             )

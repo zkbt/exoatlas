@@ -5,6 +5,7 @@ from .sbdb_downloader import *
 
 class SolarSystemMinorPlanets(PredefinedPopulation):
     label = "Solar System Minor Planets"
+    _ecsv_metadata_attrs = ("minimum_diameter",)
 
     def __init__(self, minimum_diameter=10 * u.km, **kw):
         self.minimum_diameter = minimum_diameter
@@ -17,6 +18,10 @@ class SolarSystemMinorPlanets(PredefinedPopulation):
         self.respond_to_color = False
         self.exact = True
         self.marker = "s"
+
+    def _post_load(self):
+        if hasattr(self, "minimum_diameter"):
+            self._downloader = SBDBDownloader(minimum_diameter=self.minimum_diameter)
 
     @property
     def fileprefix(self):
